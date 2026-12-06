@@ -13,6 +13,7 @@ struct arguments{
     size_t n_threads=1;
     size_t n_chunks{};
     off_t chunk_size{};
+    size_t stream_size=107374182400;//100 GiB
     float i_frac=0.0;
     bool ver=false;
     bool rand_acc=false;
@@ -93,11 +94,11 @@ static void parse_app(CLI::App& app, struct arguments& args){
     CLI::App* comp = app.add_subcommand("cmp", "Compress one or more text collections");
 
     //compression
-    comp->add_option("TEXTS", args.input_files, "Input files");
+    comp->add_option("TEXTS", args.input_files, "Input files (\"-\" for the standard input)");
     comp->add_option("-o,--output-file", args.output_file, "Output file")->type_name("");
 
     //auto * opt_fmt1 = comp->add_option("-x,--format", args.txt_fmt, "Format of the input files (1=Plain, 2=Fasta, 3=Fastq)")->default_val(UNKNOWN)->check(CLI::Range(1,3));
-    auto * opt_fmt1 = comp->add_option("-x,--format", args.txt_fmt, "Format of the input files (1=Plain, 2=Fasta)")->default_val(UNKNOWN)->check(CLI::Range(1,3));
+    auto * opt_fmt1 = comp->add_option("-x,--format", args.txt_fmt, "Format of the input files (1=Plain, 2=Fasta, 3=gzip'd Fasta)")->default_val(UNKNOWN)->check(CLI::Range(1,3));
     auto * opt_fmt2 = comp->add_option("-X,--format-seq", args.input_fmts, "Sequence of input formats (in case they differ)");
     opt_fmt1->excludes(opt_fmt2);
 
@@ -116,6 +117,7 @@ static void parse_app(CLI::App& app, struct arguments& args){
     comp->add_option("-t,--threads", args.n_threads, "Maximum number of parsing threads")->default_val(1);
     comp->add_option("-f,--fraction", args.i_frac, "The combined threads will try to use TEXT_SIZE*f bytes of RAM to compress TEXT");
     comp->add_option("-c,--chunk-size", args.chunk_size, "Size in bytes of each text chunk (def. min(TEXT_SIZE*0.005, 200MB))")->default_val(0);
+    comp->add_option("-s,--stream-size", args.stream_size, "Expected size of a text read from the standard input or a pipe; it stands for TEXT_SIZE in -f and -c (def. 100G)")->transform(CLI::AsSizeValue(false));
 
     comp->add_option("-v,--verbose-level", args.verbose_lvl, "Verbose level (0=error, 1=warning, 2=info, 3=debug)")->default_val(INFO)->check(CLI::Range(0,3));
 
@@ -147,22 +149,22 @@ void comp_int2(arguments& args){
     switch (args.verbose_lvl) {
         case ERROR:
             build_gram<gram_type, ERROR>(args.input_files, args.input_fmts, args.output_file, args.n_threads,
-                                         args.chunk_size, args.i_frac, args.skip_simp,
+                                         args.chunk_size, args.i_frac, args.stream_size, args.skip_simp,
                                          args.part, args.check_gram, args.semi_external, args.tmp_dir);
             break;
         case WARNING:
             build_gram<gram_type, WARNING>(args.input_files, args.input_fmts, args.output_file, args.n_threads,
-                                           args.chunk_size, args.i_frac, args.skip_simp,
+                                           args.chunk_size, args.i_frac, args.stream_size, args.skip_simp,
                                            args.part, args.check_gram, args.semi_external, args.tmp_dir);
             break;
         case INFO:
             build_gram<gram_type, INFO>(args.input_files, args.input_fmts, args.output_file, args.n_threads,
-                                        args.chunk_size, args.i_frac, args.skip_simp,
+                                        args.chunk_size, args.i_frac, args.stream_size, args.skip_simp,
                                         args.part, args.check_gram, args.semi_external, args.tmp_dir);
             break;
         case DEBUG:
             build_gram<gram_type, DEBUG>(args.input_files, args.input_fmts, args.output_file, args.n_threads,
-                                         args.chunk_size, args.i_frac, args.skip_simp,
+                                         args.chunk_size, args.i_frac, args.stream_size, args.skip_simp,
                                          args.part, args.check_gram, args.semi_external, args.tmp_dir);
             break;
         default:
@@ -340,7 +342,22 @@ int main(int argc, char** argv) {
         }
         assert(!args.input_files.empty());
 
-        if(args.output_file.empty()) args.output_file = std::filesystem::path(args.input_files[0]).filename();
+        if(args.check_gram){
+            for(auto const& i_file : args.input_files){
+                if(is_stream_input(i_file)){
+                    std::cerr<<"-g/--check-gram reads the input a second time, so it cannot be used with the standard input or a pipe"<<std::endl;
+                    exit(1);
+                }
+            }
+        }
+
+        if(args.output_file.empty()){
+            if(args.input_files[0]=="-"){
+                args.output_file = "stdin";
+            }else{
+                args.output_file = std::filesystem::path(args.input_files[0]).filename();
+            }
+        }
         args.output_file = std::filesystem::path(args.output_file).replace_extension(".lcg");
 
         if(args.input_fmts.empty()){

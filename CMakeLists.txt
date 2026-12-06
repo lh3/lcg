@@ -84,7 +84,10 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         target_compile_options(lcg PUBLIC -march=native)
 endif()
 
-target_link_libraries(lcg LINK_PUBLIC pthread)
+#zlib, to read gzip'd input
+find_package(ZLIB REQUIRED)
+
+target_link_libraries(lcg LINK_PUBLIC pthread ZLIB::ZLIB)
 
 #malloc_count in debug mode
 if (CMAKE_BUILD_TYPE STREQUAL "Debug")

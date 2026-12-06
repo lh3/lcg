@@ -1180,8 +1180,8 @@ void complete_and_pack_grammar(plain_gram& p_gram, gram_type& new_gram){
 
 template<class gram_type, log_lvl lvl_msg=INFO>
 void build_gram(std::vector<std::string> i_files, std::vector<text_format>& i_fmts, std::string& o_file,
-                size_t n_threads, off_t chunk_size, float i_frac, bool skip_simp, bool par_gram, bool check_gram,
-                bool semi_ext, std::string& parent_tmp_folder) {
+                size_t n_threads, off_t chunk_size, float i_frac, size_t stream_size, bool skip_simp, bool par_gram,
+                bool check_gram, bool semi_ext, std::string& parent_tmp_folder) {
 
     // create a temporary folder inside parent_tmp_folder
     // the folder will be created only if semi_ext is true, otherwise
@@ -1198,7 +1198,7 @@ void build_gram(std::vector<std::string> i_files, std::vector<text_format>& i_fm
     // In any case, the combined length of the strings in the collection can be arbitrarily large.
     plain_gram p_gram(40, '\n');
 
-    build_lc_gram<lvl_msg>(i_files, i_fmts, p_gram, n_threads, chunk_size, i_frac, semi_ext, wrk_space.tmp_folder);
+    build_lc_gram<lvl_msg>(i_files, i_fmts, p_gram, n_threads, chunk_size, i_frac, stream_size, semi_ext, wrk_space.tmp_folder);
 
     if(par_gram){
         //TODO uncomment the line below

@@ -191,5 +191,6 @@ bool ends_with(std::string const & value, std::string const & ending);
 bool ends_with(std::string const & value, std::vector<std::string> const & ending, std::string& ext);
 bool has_fasta_extension(std::string const& value);
 bool has_fastq_extension(std::string const& value);
+bool has_fasta_gz_extension(std::string const& value);
 
 #endif //CDS_UTILS_H

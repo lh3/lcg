@@ -277,6 +277,11 @@ bool has_fasta_extension(std::string const& value){
                        [&](std::string const& ext){ return ends_with(value, ext); });
 }
 
+bool has_fasta_gz_extension(std::string const& value){
+    if(!ends_with(value, ".gz")) return false;
+    return has_fasta_extension(value.substr(0, value.size()-3));
+}
+
 bool has_fastq_extension(std::string const& value){
     std::vector<std::string> fasta_ext ={"fastq", "fq"};
     return std::any_of(fasta_ext.begin(), fasta_ext.end(),

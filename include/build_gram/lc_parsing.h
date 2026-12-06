@@ -6,6 +6,10 @@
 #define LCG_LC_PARSING_H
 
 #include <fcntl.h>
+#include <limits>
+
+//a gzip'd Fasta file is taken to hold this many times its size in text (DNA compresses about four times)
+#define GZ_EXP_RATIO 4
 
 //threshold to collapse the local grammars
 //10GB
@@ -33,8 +37,9 @@ std::string msg1 ="Parsed_input "+report_space((off_t)p_state.f_proc_syms)+ \
 logger<msg_lvl>::debug(msg1);                                              \
                                                                            \
 std::ostringstream oss;                                                    \
-oss<<"  Processed input: "<<report_space((off_t)p_state.f_proc_syms)\
-<<" ("<< std::fixed<< std::setprecision(2)<<((float(p_state.f_proc_syms)/float(p_state.f_size))*100)<<"%)    "<<report_speed(p_state.f_proc_syms, p_state.par_start, p_state.par_curr);  \
+oss<<"  Processed input: "<<report_space((off_t)p_state.f_proc_syms);\
+if(!p_state.is_stream) oss<<" ("<< std::fixed<< std::setprecision(2)<<((float(p_state.f_proc_syms)/float(p_state.f_size))*100)<<"%)";\
+oss<<"    "<<report_speed(p_state.f_proc_syms, p_state.par_start, p_state.par_curr);  \
 logger<msg_lvl, true, true>::info(oss.str());\
 }while(0);
 
@@ -48,6 +53,9 @@ struct parsing_state {
     size_t chunk_size=0;//the chunk size computed for the
     size_t n_chunks=0;
     int fd_r=-1;
+    bool is_stream=false;//the input cannot seek (stdin, a pipe, gzip'd data); f_size is then an expected size, not the real one
+    bool is_gz=false;//the input is gzip'd
+    stream_buffer stream;//bytes of a stream left over from the previous chunk
     size_t f_size=0;
     off_t f_rem_bytes=0;
     off_t f_read_bytes=0;
@@ -76,20 +84,33 @@ struct parsing_state {
                                                                         par_start(std::chrono::steady_clock::now()),
                                                                         par_curr(par_start){}
 
-    void new_file(std::string& i_file, text_format _txt_fmt, size_t ck_size, float i_frac){
+    void new_file(std::string& i_file, text_format _txt_fmt, size_t ck_size, float i_frac, size_t stream_size){
 
         if(fd_is_valid(fd_r)){
 
 #ifdef __linux__
             posix_fadvise(fd_r, 0, f_size, POSIX_FADV_DONTNEED);
 #endif
-            close(fd_r);
+            if(fd_r!=STDIN_FILENO) close(fd_r);
             fd_r = -1;
         }
 
-        txt_fmt = _txt_fmt;
-        fd_r = open(i_file.c_str(), O_RDONLY);
-        f_size = file_size(i_file);
+        //gzip'd Fasta is decompressed while reading: the text chunks get plain Fasta
+        is_gz = _txt_fmt==FASTA_GZ;
+        txt_fmt = is_gz ? FASTA : _txt_fmt;
+        const bool no_seek = is_stream_input(i_file);
+        is_stream = no_seek || is_gz;
+        if(is_stream){
+            fd_r = i_file=="-" ? STDIN_FILENO : open(i_file.c_str(), O_RDONLY);
+            //the real size is unknown: the chunk size and the memory limit below follow an expected size.
+            //For stdin or a pipe, the user gives it. For a gzip'd file, it is GZ_EXP_RATIO times the file size
+            f_size = no_seek ? stream_size : size_t(file_size(i_file))*GZ_EXP_RATIO;
+            f_size = std::max<size_t>(f_size, 1);
+            stream.reset(fd_r, is_gz);
+        }else{
+            fd_r = open(i_file.c_str(), O_RDONLY);
+            f_size = file_size(i_file);
+        }
 
 #ifdef __linux__
         posix_fadvise(fd_r, 0, f_size, POSIX_FADV_SEQUENTIAL);
@@ -97,7 +118,8 @@ struct parsing_state {
         f_eff_proc_syms = 0;
         f_proc_syms = 0;
         f_read_bytes = 0;
-        f_rem_bytes = (off_t)f_size;
+        //for a stream, f_rem_bytes only tells if there is something left: read_chunk_from_stream() sets it to zero at the end
+        f_rem_bytes = is_stream ? (stream.exhausted() ? 0 : std::numeric_limits<off_t>::max()) : (off_t)f_size;
         empty_entries = 0;
 
         //if the chunk size is undefined, we set it to 0.5% of the input file
@@ -130,6 +152,9 @@ struct parsing_state {
             //The algorithm collapses the local grammars when:
             //the sum of the space usage of the local grammars exceed f_size*i_frac
             max_frac *=float(n_chunks);
+        }else{
+            //the user gave the limit
+            max_frac = i_frac;
         }
 
         par_start = std::chrono::steady_clock::now();
@@ -144,15 +169,27 @@ struct parsing_state {
         par_curr = std::chrono::steady_clock::now();
     }
 
+    inline void read_chunk(text_chunk& chunk){
+        if(is_stream){
+            read_chunk_from_stream(stream, f_rem_bytes, f_read_bytes, chunk);
+        }else{
+            read_chunk_from_file(fd_r, f_rem_bytes, f_read_bytes, chunk);
+        }
+    }
+
     ~parsing_state(){
 #ifdef __linux__
         posix_fadvise(fd_r, 0, f_size, POSIX_FADV_DONTNEED);
 #endif
-        close(fd_r);
+        if(fd_r!=STDIN_FILENO) close(fd_r);
     }
 
     void flush_page_cache(){
 #ifdef __linux__
+        if(is_stream){//a stream has no pages in the cache
+            r_page_cache_bytes=0;
+            return;
+        }
 #ifdef DDEBUG_MODE
         std::cout<<"removing from page cache "<<r_page_cache_bytes<<" "<<f_read_bytes<<std::endl;
 #endif
@@ -610,7 +647,7 @@ void fill_chunk_grammars(std::vector<text_chunk>& text_chunks, parsing_state& p_
         text_chunks[buff_id].increase_capacity((tmp_ck_size*115)/100);
         text_chunks[buff_id].id = p_state.chunk_id++;
 
-        read_chunk_from_file(p_state.fd_r, p_state.f_rem_bytes, p_state.f_read_bytes, text_chunks[buff_id]);
+        p_state.read_chunk(text_chunks[buff_id]);
         buffers_to_process.push(buff_id);
 
 #ifdef __linux__
@@ -651,7 +688,7 @@ void fill_chunk_grammars(std::vector<text_chunk>& text_chunks, parsing_state& p_
 
         text_chunks[buff_id].text_bytes = tmp_ck_size;
         text_chunks[buff_id].id = p_state.chunk_id++;
-        read_chunk_from_file(p_state.fd_r, p_state.f_rem_bytes, p_state.f_read_bytes, text_chunks[buff_id]);
+        p_state.read_chunk(text_chunks[buff_id]);
         buffers_to_process.push(buff_id);
 
 #ifdef __linux__
@@ -733,7 +770,7 @@ void process_one_file(parsing_state& par_state, plain_gram& sink_gram, bool semi
 
 template<log_lvl msg_lvl>
 void build_lc_gram(std::vector<std::string>& i_files, std::vector<text_format>& i_fmts, plain_gram& sink_gram,
-                   size_t n_threads, off_t chunk_size, float i_frac, bool semi_ext, std::string& tmp_folder) {
+                   size_t n_threads, off_t chunk_size, float i_frac, size_t stream_size, bool semi_ext, std::string& tmp_folder) {
 
     std::string gram_file = std::filesystem::path(tmp_folder) / "gram_file";
     assert(!std::filesystem::exists(gram_file));
@@ -748,17 +785,20 @@ void build_lc_gram(std::vector<std::string>& i_files, std::vector<text_format>& 
 
     for(size_t i=0;i<i_files.size();i++){
 
-        if(!file_exists(i_files[i])){
+        if(i_files[i]!="-" && !file_exists(i_files[i])){
             logger<msg_lvl>::warning("WARNING: file \""+i_files[i]+"\" does not exist, skipping it ..");
             continue;
         }
 
         bool fasta_ext = has_fasta_extension(i_files[i]);
         bool fastq_ext = has_fastq_extension(i_files[i]);
+        bool fasta_gz_ext = has_fasta_gz_extension(i_files[i]);
 
         if(i_fmts[i]==UNKNOWN){//infer the format
             if(fasta_ext){
                 i_fmts[i] = FASTA;
+            }else if(fasta_gz_ext){
+                i_fmts[i] = FASTA_GZ;
             }else if(fastq_ext){
                 i_fmts[i] = FASTQ;
             }else{
@@ -770,14 +810,17 @@ void build_lc_gram(std::vector<std::string>& i_files, std::vector<text_format>& 
             logger<msg_lvl>::warning("WARNING: file \""+i_files[i]+"\" does not have Fasta extension");
         } else if(i_fmts[i]==FASTQ && !fastq_ext){
             logger<msg_lvl>::warning("WARNING: file \""+i_files[i]+"\" does not have Fastq extension");
-        } else if(i_fmts[i]==PLAIN && (fastq_ext || fasta_ext)){
+        } else if(i_fmts[i]==PLAIN && (fastq_ext || fasta_ext || fasta_gz_ext)){
             logger<msg_lvl>::warning("WARNING: file \""+i_files[i]+"\" is in Plain format, but has Fastx extension");
         }
 
         auto start = std::chrono::steady_clock::now();
-        par_state.new_file(i_files[i], i_fmts[i], chunk_size, i_frac);
-        std::string format = (i_fmts[i]==PLAIN? "Plain" : (i_fmts[i]==FASTA? "Fasta" : "Fastq"));
-        std::string msg ="  File                      : "+i_files[i]+"\n";
+        par_state.new_file(i_files[i], i_fmts[i], chunk_size, i_frac, stream_size);
+        std::string format = (i_fmts[i]==PLAIN? "Plain" : (i_fmts[i]==FASTA? "Fasta" : (i_fmts[i]==FASTA_GZ? "gzip'd Fasta" : "Fastq")));
+        std::string msg ="  File                      : "+(i_files[i]=="-" ? std::string("standard input") : i_files[i])+"\n";
+        if(par_state.is_stream){
+            msg+="  Size                      : unknown ("+std::string(par_state.is_gz ? "gzip'd" : "a stream")+"), taken as "+report_space((off_t)par_state.f_size)+"\n";
+        }
         msg+="  Format                    : "+format+"\n";
         msg+="  Parsing threads           : "+std::to_string(par_state.n_threads)+"\n";
         msg+="  Active text chunks in RAM : "+std::to_string(par_state.n_chunks)+"\n";
