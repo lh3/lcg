@@ -98,7 +98,7 @@ static void parse_app(CLI::App& app, struct arguments& args){
     comp->add_option("-o,--output-file", args.output_file, "Output file")->type_name("");
 
     //auto * opt_fmt1 = comp->add_option("-x,--format", args.txt_fmt, "Format of the input files (1=Plain, 2=Fasta, 3=Fastq)")->default_val(UNKNOWN)->check(CLI::Range(1,3));
-    auto * opt_fmt1 = comp->add_option("-x,--format", args.txt_fmt, "Format of the input files (1=Plain, 2=Fasta, 3=gzip'd Fasta)")->default_val(UNKNOWN)->check(CLI::Range(1,3));
+    auto * opt_fmt1 = comp->add_option("-x,--format", args.txt_fmt, "Format of the input files (1=Plain, 2=Fasta, 3=gzip'd Fasta). Fasta sequences are stored in uppercase")->default_val(UNKNOWN)->check(CLI::Range(1,3));
     auto * opt_fmt2 = comp->add_option("-X,--format-seq", args.input_fmts, "Sequence of input formats (in case they differ)");
     opt_fmt1->excludes(opt_fmt2);
 

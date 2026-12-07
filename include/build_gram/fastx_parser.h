@@ -383,6 +383,16 @@ static inline size_t fasta_parsing_avx2(uint8_t *stream, size_t size, size_t& n_
 }
 #endif
 
+//Turn the lowercase letters (a-z) of stream[0..size-1] into uppercase; any other byte is left as it is.
+//It is meant for the output of the parsers above: by then the headers are gone, so only sequences change.
+//The loop has no branches, so the compiler vectorizes it.
+static inline void fasta_to_upper(uint8_t *stream, size_t size) {
+    for(size_t i=0;i<size;i++){
+        const uint8_t c = stream[i];
+        stream[i] = uint8_t(c - (uint8_t(uint8_t(c-'a')<26)<<5));
+    }
+}
+
 #if defined(__AVX2__)
 #define PARSE_FASTA(param1, param2, param3) fasta_parsing_avx2(param1, param2, param3)
 #elif defined(__SSE4_2__)

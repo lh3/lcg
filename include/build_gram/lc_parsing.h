@@ -574,6 +574,8 @@ void compress_text_chunk(text_chunk& chunk){
 
     if(chunk.format==FASTA){
         chunk.e_bytes = PARSE_FASTA(chunk.text, chunk.e_bytes, chunk.empty_entries);
+        //letter case is not part of the sequence (lowercase usually marks repeats), so store uppercase only
+        fasta_to_upper(chunk.text, chunk.e_bytes);
     }
 
     byte_par_r2l<query_sink>(chunk, n_strings, sep_sym);
